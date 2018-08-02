@@ -1,0 +1,10 @@
+基础环境配置及虚拟机配置kvm 
+
+安装websockify
+      git clone https://github.com/novnc/websockify.git
+      
+安装nginx spice-html
+    git clone https://gitlab.freedesktop.org/spice/spice-html5.git
+修改nginx配置文件指向它
+
+http://192.168.88.110:8081/spice.html
