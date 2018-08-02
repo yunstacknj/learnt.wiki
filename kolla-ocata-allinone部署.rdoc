@@ -1,0 +1,206 @@
+Virtualbox 创建虚拟机1核 4g  200g centos 7.4最小化安装
+
+A. 关闭selinux
+vi /etc/selinux/config
+将 SELINUX=disabled
+重启机器，查看selinux状态
+# sestatus
+SELinux status:                 disabled
+
+B. 关闭Firewalld
+做实验的时候，端口无法访问的事情是经常发生的。不折腾了。
+systemctl status firewalld
+systemctl stop firewalld
+systemctl disable firewalld
+systemctl status firewalld
+firewall-cmd --state
+
+C. yum源
+现在的epel源，已经很简单了。
+yum install epel-release
+查看repo情况
+yum repolist
+
+D. Hostname,其实就是设置dns
+对于很多环境，这是必须的。
+cat /etc/hostname
+kolla
+# cat /etc/hosts
+127.0.0.1   localhost localhost.localdomain localhost4 localhost4.localdomain4
+::1         localhost localhost.localdomain localhost6 localhost6.localdomain6
+
+192.168.88.117   kolla.dushukui.com     kolla
+检查
+#hostname -F /etc/hostname
+
+#hostname
+kolla
+
+#hostname -f
+kolla.chenshake.com
+同步时间
+yum install ntp
+systemctl enable ntpd.service
+systemctl start ntpd.service
+手工同步时间
+ntpdate 0.centos.pool.ntp.org
+
+网卡规划
+kolla的安装，要求目标机器是两块网卡,所以我虚拟机也是分配两块网卡，因为用的是最小化安装，需要激活网卡（具体后续百度补充）
+第一块 enp0s3 桥接模式，设置固定IP，192.168.88.117
+第二块 enp0s8 仅host模式，dhcp，虚拟机所在的网络
+
+F. 基础包
+一定要启用EPEL的repo源
+#yum install epel-release
+#yum install python-devel libffi-devel gcc openssl-devel git python-pip
+#pip install -U pip
+
+G 安装Docker
+目前最新版本的Docker是1.13.1，Kolla目前支持的Docker是1.12.x，所以我们要指定Docker的版本来安装，并且一定要采用Docker官方的源，不能使用红帽的源，红帽的源的Docker是有bug。
+设置repo
+tee /etc/yum.repos.d/docker.repo << 'EOF'
+[dockerrepo]
+name=Docker Repository
+baseurl=https://yum.dockerproject.org/repo/main/centos/$releasever/
+enabled=1
+gpgcheck=1
+gpgkey=https://yum.dockerproject.org/gpg
+EOF
+安装Docker 1.12.5
+yum install docker-engine-1.12.5 docker-engine-selinux-1.12.5
+
+(注意：一般库源都默认下最新版本，即使制定了版本号也不行，这时候不小心装了最新版本要卸掉，注意engine和依赖都要卸掉
+装指定版本的方法是下载rpm文件和依赖文件，先安装依赖文件再装enegine
+
+rpm方式安装
+* 访问https://yum.dockerproject.org/repo/main/centos/ 按照操作系统版本号选择对应的docker版本软件。
+* 把path改成保存docker.rpm的目录
+$ sudo yum -y install /path/to/package.rpm
+* 启动docker
+$ sudo systemctl start docker
+$ sudo systemctl enable docker下载 rpm
+
+)
+
+
+设置docker
+mkdir /etc/systemd/system/docker.service.d
+tee /etc/systemd/system/docker.service.d/kolla.conf << 'EOF'
+[Service]
+MountFlags=shared
+EOF
+重启相关服务
+systemctl daemon-reload
+systemctl enable docker
+systemctl restart docker
+或这样写 #systemctl daemon-reload&&systemctl enable docker &&systemctl start docker
+
+
+访问私有的Docker仓库
+编辑  /usr/lib/systemd/system/docker.service
+#ExecStart=/usr/bin/dockerd
+ExecStart=/usr/bin/dockerd --insecure-registry 192.168.88.117:4000
+重启服务
+systemctl daemon-reload
+systemctl restart docker
+
+Ansible
+Kolla项目的Mitaka版本要求ansible版本低于2.0，Newton版本以后的就只支持2.x以上的版本。
+yum install ansible
+
+Registry 服务器
+默认docker的registry是使用5000端口，对于OpenStack来说，有端口冲突，所以改成4000
+由于国内墙的原因无法从docker hub上pull镜像
+通过在daocloud注册个免费账号，在命令行运行加速器
+重启	docker deamon 
+#sysemctl restart docker .servcie
+
+docker run -d -v /opt/registry:/var/lib/registry -p 4000:5000 \
+--restart=always --name registry registry:2
+
+下载kolla官方提供的镜像
+http://tarballs.openstack.org/kolla/images/
+这是kolla官方提供的镜像给CI使用，只保留最新版本和最新的stable版本。大家可以下载Ocata版本
+wget http://tarballs.openstack.org/kolla/images/centos-source-registry-ocata.tar.gz
+tar zxvf centos-source-registry-ocata.tar.gz -C /opt/registry/
+这样就把kolla的docker镜像文件放到Regisitry服务器上。
+查看docker私有仓库信息：
+1查看docker镜像列表
+http://10.64.8.178:4000/v2/_catalog
+查看镜像的tag版本号
+http://192.168.88.117:4000/v2/lokolla/centos-binary-aodh-api/tags/list
+ {"name”:”镜像名称”,”tags":["4.0.3"]}
+
+kolla-ansible
+下载kolla-ansible的代码
+cd /home
+git clone http://git.trystack.cn/openstack/kolla-ansible –b stable/ocata
+安装kolla-ansible
+cd kolla-ansible
+pip install .
+一个小技巧，如果pip速度很慢，后面可以加上参数，指定国内的pip源
+pip install . -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+复制相关文件
+cp -r etc/kolla /etc/kolla/
+cp ansible/inventory/* /home/
+
+如果是在虚拟机里装kolla，希望可以启动再启动虚拟机，那么你需要把virt_type=qemu，默认是kvm
+mkdir -p /etc/kolla/config/nova
+cat << EOF > /etc/kolla/config/nova/nova-compute.conf
+[libvirt]
+virt_type=qemu
+cpu_mode = none
+EOF
+
+生成密码文件
+kolla-genpwd
+编辑 /etc/kolla/passwords.yml
+keystone_admin_password: admin
+这是登录Dashboard，admin使用的密码，你可以根据自己需要进行修改。
+
+编辑 /etc/kolla/globals.yml  文件
+kolla_internal_vip_address: "192.168.27.11"
+
+kkolla_internal_vip_address: "192.168.27.11"  这个地址不能被占用keeplive生成VIP
+kolla_install_type: "source"   有二两种方式一个是binary和source ，根据下载的镜像或者build镜像类型选择
+openstack_release: "4.0.3"     默认是这个版本，如果是下载的镜像那么这里看docker images 上tag版本
+docker_registry: "192.168.88.117:4000"       docker 私有库地址
+docker_namespace: "lokolla"                 这个docker 私有库的一个命名空间的名字，默认可能不是这个
+network_interface: "enp0s3"                 
+neutron_external_interface: "enp0s8"
+192.168.27.11，这个ip是一个没有使用的的ip地址，他是给haproxy使用，单节点其实压根没有意义。
+
+安装OpenStack
+kolla-ansible deploy -i /home/all-in-one  // 文件所在的路径
+
+验证部署
+ 
+kolla-ansible post-deploy
+这样就创建 /etc/kolla/admin-openrc.sh 文件
+安装OpenStack client端
+pip install python-openstackclient
+编辑 /usr/share/kolla-ansible/init-runonce，
+网络需要根据实际情况修改
+EXT_NET_CIDR='192.168.56.0/24'
+EXT_NET_RANGE='start=192.168.56.201,end=192.168.56.220’
+EXT_NET_GATEWAY='192.168.56.1’
+这里解析一下，192.168.56.0的网络，就是我上面enp0s8接的网络，这个网络是生成的虚拟机所在的网络，后续克通过路由器访问互联网。这个地方需要好好理解。配置好这个，装完虚拟机就可以直接ping通。
+ 
+运行
+source /etc/kolla/admin-openrc.sh
+cd /usr/share/kolla-ansible
+./init-runonce
+最后你可以创建一个虚拟机来玩玩，根据最后的命令提示
+openstack server create \
+    --image cirros \
+    --flavor m1.tiny \
+    --key-name mykey \
+    --nic net-id=2ba93782-71e2-44d6-ad64-796c5853dcce \
+    demo1
+这个时候，你可以登录Dashboard，给虚拟机分配一个floating ip，如果顺利，你应该就可以直接ping 通 floating ip的地址。
+
+参考文档
+http://www.chenshake.com/kolla-installation/
+https://www.cnblogs.com/menkeyi/p/7226159.html
